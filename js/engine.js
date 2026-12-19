@@ -94,7 +94,7 @@ export function dayLimitReached() { return dayRec().ms >= state.settings.maxMinu
 // ---------- antwoorden ----------
 export function markIntroduced(id) {
   const r = rec(id);
-  if (r.box === 0) { r.box = 1; r.due = today(); r.introducedAt = today(); }
+  if (r.box === 0) { r.box = 1; r.due = today(); r.introducedAt = today(); r.last = Date.now(); }
 }
 
 export function recordAnswer(id, type, correct) {
@@ -278,9 +278,30 @@ export function parentStats() {
 }
 
 // ---------- samenvoegen (synchronisatie tussen toestellen) ----------
+/** Opnieuw beginnen: alles weg behalve de instellingen. Geldt ook voor andere toestellen. */
+export function resetProgress() {
+  const s = freshState();
+  s.settings = { ...state.settings };
+  s.resetAt = Date.now();
+  s.updatedAt = s.resetAt;
+  replaceState(s);
+}
+
+// Alles van vóór de laatste reset telt niet meer mee.
+function dropBeforeReset(s, R) {
+  if (!R || !s) return s;
+  if ((s.updatedAt || 0) < R) return { ...freshState(), settings: s.settings, resetAt: R, updatedAt: s.updatedAt || 0 };
+  const words = {};
+  for (const [id, r] of Object.entries(s.words || {})) if ((r.last || 0) >= R) words[id] = r;
+  return { ...s, words, resetAt: R };
+}
+
 export function mergeStates(a, b) {
   if (!a) return b;
   if (!b) return a;
+  const R = Math.max(a.resetAt || 0, b.resetAt || 0);
+  a = dropBeforeReset(a, R);
+  b = dropBeforeReset(b, R);
   const newer = (a.updatedAt || 0) >= (b.updatedAt || 0) ? a : b;
   const out = JSON.parse(JSON.stringify(newer));
   out.words = {};
@@ -311,6 +332,7 @@ export function mergeStates(a, b) {
   out.levelSeen = Math.max(a.levelSeen || 1, b.levelSeen || 1);
   out.avatarDone = !!(a.avatarDone || b.avatarDone);
   out.updatedAt = Math.max(a.updatedAt || 0, b.updatedAt || 0);
+  out.resetAt = R || undefined;
   return out;
 }
 

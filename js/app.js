@@ -407,11 +407,14 @@ function showParent(note = "") {
       <p class="small">Laatste synchronisatie: ${fmtDate(cfg.lastSync)}${cfg.lastError ? ` · <span class="err">${esc(cfg.lastError)}</span>` : ""}</p>
       <div class="row2"><button class="btn" data-act="sync-save">Opslaan en synchroniseren</button>${cfg.token ? `<button class="btn ghost" data-act="sync-forget">Token wissen</button>` : ""}</div>
     </section>
+    <section class="card"><h3>Opnieuw beginnen</h3>
+      <p class="small">Wist alle woorden, sterren, niveaus en het figuurtje, zodat ze helemaal opnieuw start. Ook op GitHub en op de andere toestellen (bij hun volgende synchronisatie). Instellingen en het token blijven bewaard.</p>
+      <div class="row2"><button class="btn danger" data-act="reset">Voortgang wissen en opnieuw beginnen</button></div>
+    </section>
     <section class="card"><h3>Back-up</h3>
       <div class="row2"><button class="btn ghost" data-act="export">Back-up downloaden</button><label class="btn ghost filebtn">Back-up terugzetten<input id="importfile" type="file" accept="application/json"></label></div>
-      <div class="row2"><button class="btn danger" data-act="reset">Alle voortgang wissen</button></div>
     </section>
-    <p class="small center">Wordtopia · testversie 0.1 · alle gegevens blijven op dit toestel en in je eigen GitHub</p>
+    <p class="small center">Wordtopia · versie 0.1.3 · alle gegevens blijven op dit toestel en in je eigen GitHub</p>
   </main>`);
   $("#importfile").addEventListener("change", importBackup);
 }
@@ -503,9 +506,11 @@ app.addEventListener("click", async (e) => {
     case "sync-forget": saveSyncConfig({ token: "", lastError: "" }); showParent("Token gewist van dit toestel."); break;
     case "export": exportBackup(); break;
     case "reset":
-      if (await confirmBox("Alle voortgang op dit toestel wissen? Dit kan je niet ongedaan maken (een back-up of GitHub-kopie blijft wel bestaan).", "Wissen")) {
-        E.replaceState(E.freshState());
+      if (await confirmBox("Alle voortgang wissen en opnieuw beginnen? Dit geldt ook voor GitHub en de andere toestellen. Je kan het niet ongedaan maken.", "Wissen")) {
+        E.resetProgress();
+        instructed = {};
         saveSyncConfig({ lastError: "" });
+        if (syncEnabled()) await syncNow("reset");
         showWelcome();
       }
       break;
@@ -534,7 +539,9 @@ async function boot() {
   if (!S().avatarDone) showWelcome(); else showHome();
   if (syncEnabled()) {
     const r = await syncNow("start");
-    if (r.ok && screen === "home") showHome();
+    if (r.ok && (screen === "home" || screen === "welcome")) {
+      if (S().avatarDone) showHome(); else if (screen !== "welcome") showWelcome();
+    }
   }
   if ("serviceWorker" in navigator && location.protocol === "https:") {
     navigator.serviceWorker.register("sw.js").catch(() => {});
