@@ -1,6 +1,6 @@
 // Offline werken: de app en alle opnames worden op het toestel bewaard.
 // Verhoog VERSION bij elke nieuwe versie, dan halen toestellen de update op.
-const VERSION = "wordtopia-0.1.2";
+const VERSION = "wordtopia-0.1.3";
 const SHELL = [
   "./", "index.html", "manifest.webmanifest", "css/style.css",
   "js/app.js", "js/content.js", "js/engine.js", "js/pixel.js", "js/audio.js", "js/sync.js",
