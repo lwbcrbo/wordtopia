@@ -1,0 +1,317 @@
+// Leermotor: voortgang, herhaling (Leitner), rondes samenstellen, sterren en niveaus.
+import { WORDS, WORD_BY_ID, LEVELS } from "./content.js";
+import { defaultAvatar } from "./pixel.js";
+
+const KEY = "wordtopia.progress.v1";
+export const TYPES = ["listen", "read", "picword", "memory"];
+const INTERVAL_DAYS = [0, 0, 1, 2, 4, 7]; // per doos 0..5
+
+export function today(d = new Date()) {
+  const z = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
+  return z.toISOString().slice(0, 10);
+}
+function addDays(day, n) {
+  const d = new Date(day + "T12:00:00");
+  d.setDate(d.getDate() + n);
+  return today(d);
+}
+
+export function freshState() {
+  return {
+    version: 1,
+    updatedAt: Date.now(),
+    nickname: "",
+    avatar: defaultAvatar(),
+    avatarDone: false,
+    words: {},
+    days: {},
+    stars: 0,
+    trophies: [],
+    levelSeen: 1,
+    settings: { maxMinutes: 30, rate: 0.85, sfx: true },
+    recent: [], // laatste 20 antwoorden (1/0)
+  };
+}
+
+export let state = load();
+
+function load() {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (raw) return Object.assign(freshState(), JSON.parse(raw));
+  } catch (_) {}
+  return freshState();
+}
+
+let saveListeners = [];
+export function onSave(fn) { saveListeners.push(fn); }
+export function save() {
+  state.updatedAt = Date.now();
+  try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (_) {}
+  saveListeners.forEach((f) => f(state));
+}
+export function replaceState(s) {
+  state = Object.assign(freshState(), s);
+  try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (_) {}
+}
+
+function rec(id) {
+  if (!state.words[id]) state.words[id] = { box: 0, due: today(), correctDays: [], types: {}, right: 0, wrong: 0, last: 0 };
+  return state.words[id];
+}
+function dayRec(day = today()) {
+  if (!state.days[day]) state.days[day] = { ms: 0, rounds: 0, stars: 0, answers: 0, correct: 0 };
+  return state.days[day];
+}
+
+export function isKnown(id) {
+  const r = state.words[id];
+  if (!r) return false;
+  const typesOk = Object.values(r.types).filter((n) => n > 0).length >= 3;
+  return r.correctDays.length >= 3 && typesOk;
+}
+export function isSeen(id) { return !!(state.words[id] && state.words[id].box > 0); }
+export function knownCount() { return WORDS.filter((w) => isKnown(w.id)).length; }
+export function seenWords() { return WORDS.filter((w) => isSeen(w.id)); }
+
+export function levelInfo(count = knownCount()) {
+  let cur = LEVELS[0];
+  for (const l of LEVELS) if (count >= l.min) cur = l;
+  const next = LEVELS.find((l) => l.min > count);
+  return { ...cur, next, count };
+}
+
+export function chapterProgress(chapterId) {
+  const ws = WORDS.filter((w) => w.chapter === chapterId);
+  return { total: ws.length, seen: ws.filter((w) => isSeen(w.id)).length, known: ws.filter((w) => isKnown(w.id)).length };
+}
+
+// ---------- tijd per dag ----------
+export function addActiveTime(ms) { dayRec().ms += ms; }
+export function minutesToday() { return Math.floor(dayRec().ms / 60000); }
+export function dayLimitReached() { return dayRec().ms >= state.settings.maxMinutes * 60000; }
+
+// ---------- antwoorden ----------
+export function markIntroduced(id) {
+  const r = rec(id);
+  if (r.box === 0) { r.box = 1; r.due = today(); r.introducedAt = today(); }
+}
+
+export function recordAnswer(id, type, correct) {
+  const r = rec(id);
+  const d = today();
+  const dr = dayRec(d);
+  dr.answers++;
+  if (r.box === 0) r.box = 1;
+  if (correct) {
+    r.right++;
+    dr.correct++;
+    r.types[type] = (r.types[type] || 0) + 1;
+    if (!r.correctDays.includes(d)) r.correctDays.push(d);
+    // een woord schuift hoogstens één doos per dag op
+    if (r.lastPromoted !== d) { r.box = Math.min(5, r.box + 1); r.lastPromoted = d; }
+    r.due = addDays(d, INTERVAL_DAYS[r.box]);
+  } else {
+    r.wrong++;
+    r.box = 1;
+    r.due = d;
+  }
+  r.last = Date.now();
+  state.recent = [...state.recent, correct ? 1 : 0].slice(-20);
+  save();
+}
+
+function recentAccuracy() {
+  if (state.recent.length < 6) return 0.8;
+  return state.recent.reduce((a, b) => a + b, 0) / state.recent.length;
+}
+
+// ---------- ronde samenstellen ----------
+function shuffle(a) {
+  const b = [...a];
+  for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; }
+  return b;
+}
+
+// paren die op elkaar lijken of elkaar beschrijven (bv. "red" en een rode appel)
+const CONFUSABLE = [
+  ["red", "apple"], ["red", "car"], ["yellow", "sun"], ["yellow", "duck"], ["green", "tree"], ["pink", "pig"],
+  ["white", "sheep"], ["orange", "fish"], ["brown", "horse"], ["head", "sister"], ["head", "brother"], ["head", "mum"], ["head", "dad"],
+  ["baby", "sister"], ["baby", "brother"],
+];
+function confusable(a, b) {
+  return CONFUSABLE.some(([x, y]) => (x === a.id && y === b.id) || (x === b.id && y === a.id));
+}
+
+function pickDistractors(word, n) {
+  const seen = seenWords().filter((w) => w.id !== word.id);
+  const same = shuffle(seen.filter((w) => w.chapter === word.chapter));
+  const other = shuffle(seen.filter((w) => w.chapter !== word.chapter));
+  const rest = shuffle(WORDS.filter((w) => w.id !== word.id && !isSeen(w.id) && w.chapter === word.chapter));
+  const all = shuffle(WORDS.filter((w) => w.id !== word.id));
+  const out = [];
+  for (const w of [...same, ...other, ...rest, ...all]) {
+    if (out.length >= n) break;
+    if (!out.find((o) => o.id === w.id) && JSON.stringify(w.pic) !== JSON.stringify(word.pic) && !confusable(word, w)) out.push(w);
+  }
+  return out;
+}
+
+function makeQuestion(word, type) {
+  const r = state.words[word.id];
+  const nOpt = r && r.box >= 3 ? 4 : 3;
+  const options = shuffle([word, ...pickDistractors(word, nOpt - 1)]);
+  return { type, word, options };
+}
+
+export function buildRound() {
+  const d = today();
+  const seen = seenWords();
+  const due = shuffle(seen.filter((w) => state.words[w.id].due <= d))
+    .sort((a, b) => state.words[a.id].box - state.words[b.id].box);
+  const reviews = due.slice(0, 5);
+
+  const acc = recentAccuracy();
+  const learning = seen.filter((w) => state.words[w.id].box <= 2).length;
+  let nNew = acc >= 0.9 ? 5 : acc >= 0.7 ? 4 : 2;
+  if (learning >= 12) nNew = 0;
+  if (seen.length === 0) nNew = 4;
+  const fresh = WORDS.filter((w) => !isSeen(w.id)).slice(0, nNew);
+
+  let pool = [...reviews];
+  if (pool.length + fresh.length < 4) {
+    // extra oefening met de minst gekende woorden
+    const extra = seen.filter((w) => !pool.includes(w)).sort((a, b) => state.words[a.id].box - state.words[b.id].box);
+    pool.push(...extra.slice(0, 4 - pool.length - fresh.length));
+  }
+
+  const steps = [];
+  if (fresh.length) steps.push({ type: "intro", words: fresh });
+
+  const qs = [];
+  fresh.forEach((w) => qs.push(makeQuestionLater(w, "listen")));
+  pool.forEach((w) => {
+    const box = state.words[w.id].box;
+    qs.push(makeQuestionLater(w, box <= 2 ? "listen" : Math.random() < 0.5 ? "read" : "picword"));
+  });
+  fresh.forEach((w) => qs.push(makeQuestionLater(w, "picword")));
+  pool.forEach((w) => {
+    if (state.words[w.id].box >= 2) qs.push(makeQuestionLater(w, Math.random() < 0.5 ? "read" : "picword"));
+  });
+  fresh.forEach((w) => qs.push(makeQuestionLater(w, "read")));
+
+  // eerste helft: luisteren; daarna gemengd (zonder twee keer hetzelfde woord na elkaar)
+  const ordered = spread(qs).slice(0, 12);
+  steps.push(...ordered);
+
+  const memWords = shuffle([...fresh, ...pool]).slice(0, 3);
+  if (memWords.length === 3) steps.splice(Math.min(steps.length, 1 + Math.floor(steps.length * 0.6)), 0, { type: "memory", words: memWords });
+  return steps;
+}
+
+function makeQuestionLater(word, type) { return { type, word, lazy: true }; }
+export function materialize(step) {
+  if (step.lazy) return makeQuestion(step.word, step.type);
+  return step;
+}
+
+function spread(qs) {
+  const out = [];
+  const rest = [...qs];
+  while (rest.length) {
+    const prev = out[out.length - 1];
+    let i = rest.findIndex((q) => !prev || q.word.id !== prev.word.id);
+    if (i < 0) i = 0;
+    out.push(rest.splice(i, 1)[0]);
+  }
+  return out;
+}
+
+export function starsFor(correct, total) {
+  if (!total) return 0;
+  const p = correct / total;
+  return p >= 1 ? 3 : p >= 0.8 ? 2 : p >= 0.6 ? 1 : 0;
+}
+
+export function finishRound(stars) {
+  const dr = dayRec();
+  dr.rounds++;
+  dr.stars += stars;
+  state.stars += stars;
+  // weektrofee: 5 dagen met minstens één ronde in dezelfde week
+  const wk = weekKey(today());
+  const daysThisWeek = Object.entries(state.days).filter(([day, r]) => weekKey(day) === wk && r.rounds > 0).length;
+  let trophy = false;
+  if (daysThisWeek >= 5 && !state.trophies.includes(wk)) { state.trophies.push(wk); trophy = true; }
+  save();
+  return { trophy };
+}
+
+export function weekKey(day) {
+  const d = new Date(day + "T12:00:00");
+  const dow = (d.getDay() + 6) % 7;
+  d.setDate(d.getDate() - dow);
+  return today(d);
+}
+
+// ---------- ouderoverzicht ----------
+export function parentStats() {
+  const ws = WORDS.map((w) => ({ w, r: state.words[w.id] })).filter((x) => x.r && x.r.box > 0);
+  const hard = ws.filter((x) => x.r.wrong >= 2 && x.r.wrong >= x.r.right / 2).sort((a, b) => b.r.wrong - a.r.wrong).slice(0, 8).map((x) => x.w);
+  const recentKnown = ws.filter((x) => isKnown(x.w.id)).sort((a, b) => b.r.last - a.r.last).slice(0, 5).map((x) => x.w);
+  const recentSeen = ws.sort((a, b) => (b.r.introducedAt || "").localeCompare(a.r.introducedAt || "")).slice(0, 5).map((x) => x.w);
+  const wk = weekKey(today());
+  const week = Object.entries(state.days).filter(([d]) => weekKey(d) === wk);
+  const byType = {};
+  for (const t of TYPES) byType[t] = 0;
+  for (const x of ws) for (const [t, n] of Object.entries(x.r.types)) byType[t] += n;
+  return {
+    known: knownCount(),
+    seen: ws.length,
+    hard,
+    askThese: recentKnown.length >= 3 ? recentKnown : recentSeen,
+    weekDays: week.filter(([, r]) => r.rounds > 0).length,
+    weekMinutes: Math.round(week.reduce((a, [, r]) => a + r.ms, 0) / 60000),
+    byType,
+    totalStars: state.stars,
+  };
+}
+
+// ---------- samenvoegen (synchronisatie tussen toestellen) ----------
+export function mergeStates(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  const newer = (a.updatedAt || 0) >= (b.updatedAt || 0) ? a : b;
+  const out = JSON.parse(JSON.stringify(newer));
+  out.words = {};
+  const ids = new Set([...Object.keys(a.words || {}), ...Object.keys(b.words || {})]);
+  for (const id of ids) {
+    const x = (a.words || {})[id], y = (b.words || {})[id];
+    if (!x || !y) { out.words[id] = JSON.parse(JSON.stringify(x || y)); continue; }
+    const latest = (x.last || 0) >= (y.last || 0) ? x : y;
+    const types = {};
+    for (const t of new Set([...Object.keys(x.types || {}), ...Object.keys(y.types || {})])) types[t] = Math.max((x.types || {})[t] || 0, (y.types || {})[t] || 0);
+    out.words[id] = {
+      ...latest,
+      correctDays: [...new Set([...(x.correctDays || []), ...(y.correctDays || [])])].sort(),
+      types,
+      right: Math.max(x.right || 0, y.right || 0),
+      wrong: Math.max(x.wrong || 0, y.wrong || 0),
+      introducedAt: [x.introducedAt, y.introducedAt].filter(Boolean).sort()[0],
+    };
+  }
+  out.days = {};
+  for (const d of new Set([...Object.keys(a.days || {}), ...Object.keys(b.days || {})])) {
+    const x = (a.days || {})[d] || {}, y = (b.days || {})[d] || {};
+    out.days[d] = {};
+    for (const k of ["ms", "rounds", "stars", "answers", "correct"]) out.days[d][k] = Math.max(x[k] || 0, y[k] || 0);
+  }
+  out.stars = Math.max(a.stars || 0, b.stars || 0);
+  out.trophies = [...new Set([...(a.trophies || []), ...(b.trophies || [])])];
+  out.levelSeen = Math.max(a.levelSeen || 1, b.levelSeen || 1);
+  out.avatarDone = !!(a.avatarDone || b.avatarDone);
+  out.updatedAt = Math.max(a.updatedAt || 0, b.updatedAt || 0);
+  return out;
+}
+
+export { WORD_BY_ID };
