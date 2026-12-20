@@ -201,3 +201,6 @@ code { font-size: 14px; }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+.gateform { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.screen-gate input { width: 240px; font-size: 22px; }
+.card select { max-width: 100%; font-size: 15px; }
