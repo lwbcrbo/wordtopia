@@ -105,6 +105,8 @@ function showHome() {
 // ---------- ronde ----------
 function startRound() {
   if (E.dayLimitReached()) return showHome();
+  E.takeSnapshot("round", "Voor een ronde");
+  E.save();
   const steps = E.buildRound();
   round = { steps, i: 0, correct: 0, total: 0, levelBefore: E.levelInfo().level };
   screen = "round";
@@ -357,19 +359,33 @@ async function dictWord(id) {
 }
 
 // ---------- ouderhoek ----------
-function showGate() {
-  const a = 3 + Math.floor(Math.random() * 7), b = 3 + Math.floor(Math.random() * 7);
+function showGate(wrong = false) {
   screen = "gate";
   render(`<main class="center screen-gate">
     <h2>Ouderhoek</h2>
-    <p>Voor volwassenen: hoeveel is ${a} × ${b}?</p>
-    <input id="gate" inputmode="numeric" autocomplete="off">
-    <div class="row2"><button class="btn" data-act="gate-ok" data-ans="${a * b}">OK</button><button class="btn ghost" data-act="home">Terug</button></div>
+    <p>Alleen voor mama en papa. Geef het wachtwoord in.</p>
+    <form id="gateform" class="gateform" autocomplete="off">
+      <input id="gate" type="password" autocomplete="current-password" aria-label="Wachtwoord">
+      ${wrong ? `<p class="err">Dat wachtwoord klopt niet.</p>` : ""}
+      <div class="row2"><button class="btn" type="submit">OK</button><button class="btn ghost" type="button" data-act="home">Terug</button></div>
+    </form>
   </main>`);
+  $("#gateform").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (await E.checkPassword($("#gate").value)) showParent(); else showGate(true);
+  });
   $("#gate").focus();
 }
 
 function fmtDate(ts) { return ts ? new Date(ts).toLocaleString("nl-BE", { dateStyle: "short", timeStyle: "short" }) : "nog nooit"; }
+
+function snapList() {
+  const list = E.snapshots();
+  if (!list.length) return `<p class="small">Nog geen momenten om naar terug te gaan. Na de eerste ronde verschijnen ze hier.</p>`;
+  const opts = list.map((s) => `<option value="${esc(s.id)}">${esc(fmtDate(s.at))} · ${esc(s.label)} · ${s.seen} geoefend, ${s.known} gekend, ${s.stars} sterren</option>`).join("");
+  return `<label>Terug naar <select id="snap">${opts}</select></label>
+    <div class="row2"><button class="btn" data-act="restore">Terugzetten naar dit moment</button></div>`;
+}
 
 function showParent(note = "") {
   screen = "parent";
@@ -407,14 +423,23 @@ function showParent(note = "") {
       <p class="small">Laatste synchronisatie: ${fmtDate(cfg.lastSync)}${cfg.lastError ? ` · <span class="err">${esc(cfg.lastError)}</span>` : ""}</p>
       <div class="row2"><button class="btn" data-act="sync-save">Opslaan en synchroniseren</button>${cfg.token ? `<button class="btn ghost" data-act="sync-forget">Token wissen</button>` : ""}</div>
     </section>
-    <section class="card"><h3>Opnieuw beginnen</h3>
-      <p class="small">Wist alle woorden, sterren, niveaus en het figuurtje, zodat ze helemaal opnieuw start. Ook op GitHub en op de andere toestellen (bij hun volgende synchronisatie). Instellingen en het token blijven bewaard.</p>
-      <div class="row2"><button class="btn danger" data-act="reset">Voortgang wissen en opnieuw beginnen</button></div>
+    <section class="card"><h3>Terugzetten</h3>
+      <p class="small">Zet de voortgang terug naar het moment vóór een ronde of het begin van een hoofdstuk. Het figuurtje, de instellingen en de speeltijd van vandaag blijven. Ook GitHub en het andere toestel nemen dit over. Terugzetten kan je zelf ook weer terugdraaien.</p>
+      ${snapList()}
+    </section>
+    <section class="card"><h3>Wachtwoord ouderhoek</h3>
+      <label>Nieuw wachtwoord <input id="pw1" type="password" autocomplete="new-password"></label>
+      <label>Nog eens <input id="pw2" type="password" autocomplete="new-password"></label>
+      <div class="row2"><button class="btn ghost" data-act="set-pw">Wachtwoord wijzigen</button></div>
+    </section>
+    <section class="card"><h3>Helemaal opnieuw beginnen</h3>
+      <p class="small">Wist alle woorden, sterren, niveaus en het figuurtje, ook op GitHub en het andere toestel. Instellingen en token blijven. Onder "Terugzetten" kan je dit nog ongedaan maken.</p>
+      <div class="row2"><button class="btn danger" data-act="reset">Helemaal opnieuw beginnen</button></div>
     </section>
     <section class="card"><h3>Back-up</h3>
       <div class="row2"><button class="btn ghost" data-act="export">Back-up downloaden</button><label class="btn ghost filebtn">Back-up terugzetten<input id="importfile" type="file" accept="application/json"></label></div>
     </section>
-    <p class="small center">Wordtopia · versie 0.1.3 · alle gegevens blijven op dit toestel en in je eigen GitHub</p>
+    <p class="small center">Wordtopia · versie 0.1.4 · alle gegevens blijven op dit toestel en in je eigen GitHub</p>
   </main>`);
   $("#importfile").addEventListener("change", importBackup);
 }
@@ -483,7 +508,6 @@ app.addEventListener("click", async (e) => {
     case "dict": showDict(); break;
     case "dict-word": dictWord(t.dataset.id); break;
     case "parent": showGate(); break;
-    case "gate-ok": if ($("#gate").value.trim() === t.dataset.ans) showParent(); else showHome(); break;
     case "save-settings": {
       S().settings.maxMinutes = +$("#maxmin").value;
       S().settings.rate = +$("#rate").value;
@@ -505,8 +529,28 @@ app.addEventListener("click", async (e) => {
     }
     case "sync-forget": saveSyncConfig({ token: "", lastError: "" }); showParent("Token gewist van dit toestel."); break;
     case "export": exportBackup(); break;
+    case "restore": {
+      const id = $("#snap").value;
+      const snap = E.snapshots().find((x) => x.id === id);
+      if (!snap) break;
+      if (await confirmBox(`Voortgang terugzetten naar ${fmtDate(snap.at)} (${snap.label})? Er wordt eerst een momentopname gemaakt, zodat je dit later kan terugdraaien.`, "Terugzetten")) {
+        E.restoreSnapshot(id);
+        instructed = {};
+        if (syncEnabled()) await syncNow("terugzetten");
+        showParent(`Teruggezet naar ${fmtDate(snap.at)}: ${snap.seen} woorden geoefend, ${snap.known} gekend.`);
+      }
+      break;
+    }
+    case "set-pw": {
+      const a = $("#pw1").value, b = $("#pw2").value;
+      if (a.length < 4) { showParent("Kies een wachtwoord van minstens 4 tekens."); break; }
+      if (a !== b) { showParent("De twee wachtwoorden zijn niet gelijk."); break; }
+      await E.setPassword(a);
+      showParent("Wachtwoord gewijzigd. Het geldt na de volgende synchronisatie ook op het andere toestel.");
+      break;
+    }
     case "reset":
-      if (await confirmBox("Alle voortgang wissen en opnieuw beginnen? Dit geldt ook voor GitHub en de andere toestellen. Je kan het niet ongedaan maken.", "Wissen")) {
+      if (await confirmBox("Helemaal opnieuw beginnen? Dit geldt ook voor GitHub en het andere toestel. Je kan het nog terugdraaien via Terugzetten.", "Opnieuw beginnen")) {
         E.resetProgress();
         instructed = {};
         saveSyncConfig({ lastError: "" });
@@ -517,7 +561,6 @@ app.addEventListener("click", async (e) => {
   }
 });
 app.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && e.target.id === "gate") $("[data-act=gate-ok]").click();
 });
 
 // ---------- tijd bijhouden: enkel tijdens rondes en als de app zichtbaar is ----------

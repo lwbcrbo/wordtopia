@@ -1,5 +1,5 @@
 // Leermotor: voortgang, herhaling (Leitner), rondes samenstellen, sterren en niveaus.
-import { WORDS, WORD_BY_ID, LEVELS } from "./content.js";
+import { WORDS, WORD_BY_ID, LEVELS, WORLD } from "./content.js";
 import { defaultAvatar } from "./pixel.js";
 
 const KEY = "wordtopia.progress.v1";
@@ -30,6 +30,7 @@ export function freshState() {
     levelSeen: 1,
     settings: { maxMinutes: 30, rate: 0.85, sfx: true },
     recent: [], // laatste 20 antwoorden (1/0)
+    snapshots: [], // momentopnames om naar terug te keren
   };
 }
 
@@ -93,6 +94,11 @@ export function dayLimitReached() { return dayRec().ms >= state.settings.maxMinu
 
 // ---------- antwoorden ----------
 export function markIntroduced(id) {
+  const w = WORD_BY_ID[id];
+  if (w && !isSeen(id) && !WORDS.some((x) => x.chapter === w.chapter && isSeen(x.id))) {
+    const ch = WORLD.chapters.find((c) => c.id === w.chapter);
+    takeSnapshot("chapter", `Begin hoofdstuk ${ch ? ch.name + " (" + ch.nl + ")" : w.chapter}`, w.chapter);
+  }
   const r = rec(id);
   if (r.box === 0) { r.box = 1; r.due = today(); r.introducedAt = today(); r.last = Date.now(); }
 }
@@ -277,38 +283,86 @@ export function parentStats() {
   };
 }
 
-// ---------- samenvoegen (synchronisatie tussen toestellen) ----------
-/** Opnieuw beginnen: alles weg behalve de instellingen. Geldt ook voor andere toestellen. */
+// ---------- momentopnames: terugzetten naar een vorige ronde of hoofdstuk ----------
+const MAX_ROUND_SNAPS = 15;
+const clone = (x) => JSON.parse(JSON.stringify(x));
+
+/** Bewaart de huidige stand, zodat je er later naar kan terugkeren. */
+export function takeSnapshot(kind, label, chapter) {
+  const at = Date.now();
+  const snap = {
+    id: `${at}-${Math.random().toString(36).slice(2, 6)}`,
+    at, kind, label, chapter: chapter || null,
+    words: clone(state.words), stars: state.stars, levelSeen: state.levelSeen, trophies: clone(state.trophies || []),
+    seen: Object.values(state.words).filter((r) => r.box > 0).length,
+    known: WORDS.filter((w) => isKnown(w.id)).length,
+  };
+  state.snapshots = trimSnapshots([...(state.snapshots || []), snap]);
+  return snap;
+}
+
+function trimSnapshots(list) {
+  const byId = new Map();
+  for (const s of list) byId.set(s.id, s);
+  const all = [...byId.values()].sort((a, b) => a.at - b.at);
+  const rounds = all.filter((s) => s.kind === "round").slice(-MAX_ROUND_SNAPS);
+  const undo = all.filter((s) => s.kind === "undo").slice(-5);
+  const keep = new Set([...rounds, ...undo, ...all.filter((s) => s.kind === "chapter")].map((s) => s.id));
+  return all.filter((s) => keep.has(s.id));
+}
+
+export function snapshots() {
+  return [...(state.snapshots || [])].sort((a, b) => b.at - a.at);
+}
+
+/** Zet de voortgang terug naar een momentopname. Figuurtje, instellingen en speeltijd blijven. */
+export function restoreSnapshot(id) {
+  const snap = (state.snapshots || []).find((s) => s.id === id);
+  if (!snap) return false;
+  takeSnapshot("undo", "Vlak voor het terugzetten");
+  const now = Date.now();
+  state.words = clone(snap.words);
+  state.stars = snap.stars;
+  state.levelSeen = snap.levelSeen;
+  state.trophies = clone(snap.trophies || []);
+  state.recent = [];
+  state.resetAt = now;
+  state.updatedAt = now;
+  replaceState(state);
+  return true;
+}
+
+/** Helemaal opnieuw beginnen. De momentopnames blijven, dus ook dit kan je terugdraaien. */
 export function resetProgress() {
+  takeSnapshot("undo", "Vlak voor helemaal opnieuw beginnen");
   const s = freshState();
   s.settings = { ...state.settings };
+  s.snapshots = state.snapshots;
   s.resetAt = Date.now();
   s.updatedAt = s.resetAt;
   replaceState(s);
 }
 
-// Alles van vóór de laatste reset telt niet meer mee.
-function dropBeforeReset(s, R) {
-  if (!R || !s) return s;
-  if ((s.updatedAt || 0) < R) return { ...freshState(), settings: s.settings, resetAt: R, updatedAt: s.updatedAt || 0 };
-  const words = {};
-  for (const [id, r] of Object.entries(s.words || {})) if ((r.last || 0) >= R) words[id] = r;
-  return { ...s, words, resetAt: R };
+// ---------- samenvoegen (synchronisatie tussen toestellen) ----------
+// Na een reset of terugzetting telt een toestel dat sindsdien niets meer deed niet mee.
+function isStale(s, R) {
+  return !!R && (s.resetAt || 0) < R && (s.updatedAt || 0) < R;
 }
 
 export function mergeStates(a, b) {
   if (!a) return b;
   if (!b) return a;
   const R = Math.max(a.resetAt || 0, b.resetAt || 0);
-  a = dropBeforeReset(a, R);
-  b = dropBeforeReset(b, R);
+  const snaps = trimSnapshots([...(a.snapshots || []), ...(b.snapshots || [])]);
+  if (isStale(a, R)) { const o = clone(b); o.snapshots = snaps; return o; }
+  if (isStale(b, R)) { const o = clone(a); o.snapshots = snaps; return o; }
   const newer = (a.updatedAt || 0) >= (b.updatedAt || 0) ? a : b;
-  const out = JSON.parse(JSON.stringify(newer));
+  const out = clone(newer);
   out.words = {};
   const ids = new Set([...Object.keys(a.words || {}), ...Object.keys(b.words || {})]);
   for (const id of ids) {
     const x = (a.words || {})[id], y = (b.words || {})[id];
-    if (!x || !y) { out.words[id] = JSON.parse(JSON.stringify(x || y)); continue; }
+    if (!x || !y) { out.words[id] = clone(x || y); continue; }
     const latest = (x.last || 0) >= (y.last || 0) ? x : y;
     const types = {};
     for (const t of new Set([...Object.keys(x.types || {}), ...Object.keys(y.types || {})])) types[t] = Math.max((x.types || {})[t] || 0, (y.types || {})[t] || 0);
@@ -333,7 +387,23 @@ export function mergeStates(a, b) {
   out.avatarDone = !!(a.avatarDone || b.avatarDone);
   out.updatedAt = Math.max(a.updatedAt || 0, b.updatedAt || 0);
   out.resetAt = R || undefined;
+  out.snapshots = snaps;
   return out;
+}
+
+// ---------- wachtwoord ouderhoek ----------
+// Alleen de SHA-256-hash staat in de code, nooit het wachtwoord zelf.
+export const DEFAULT_PASS_HASH = "c27bc6601e8e24e4d88f8de5cc777c242170c8bf88d91521647d06dadfc4936a";
+export async function hashPassword(pw) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(pw));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+export async function checkPassword(pw) {
+  return (await hashPassword(pw)) === (state.settings.passHash || DEFAULT_PASS_HASH);
+}
+export async function setPassword(pw) {
+  state.settings.passHash = await hashPassword(pw);
+  save();
 }
 
 export { WORD_BY_ID };
