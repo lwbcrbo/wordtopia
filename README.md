@@ -1,4 +1,4 @@
-# Wordtopia – testversie 0.1
+# Wordtopia – versie 0.1.4
 
 Een Engelse woordjes-app in pixelstijl voor op Android (gsm en tablet), gebouwd als Progressive Web App.
 Deze versie bevat wereld 1, **Pixel Village**: 50 woorden in 6 hoofdstukken, met vier soorten oefeningen
@@ -37,7 +37,7 @@ Op elk toestel:
 1. Open **https://lwbcrbo.github.io/wordtopia/** in **Chrome**.
 2. Menu (⋮) → **Toevoegen aan startscherm** → **Installeren**. Wordtopia staat nu als app op het startscherm.
 3. Open de app, laat je dochter haar figuurtje maken.
-4. Tik onderaan op **Ouderhoek**, beantwoord de rekensom, plak het token bij *Synchronisatie met GitHub*
+4. Tik onderaan op **Ouderhoek**, geef het wachtwoord in, plak het token bij *Synchronisatie met GitHub*
    → **Opslaan en synchroniseren**.
 
 De voortgang wordt na elke oefening op het toestel bewaard. Naar GitHub gaat ze bij het opstarten,
@@ -66,6 +66,16 @@ python3 tools/generate_audio.py
 Het script schrijft `audio/en`, `audio/sentence`, `audio/nl` en `audio/index.json`.
 Upload die naar de repository en **verhoog `VERSION` in `sw.js`** (bv. `wordtopia-0.1.1`),
 anders blijven de toestellen de oude versie gebruiken.
+
+## Ouderhoek
+
+- **Wachtwoord**: de ouderhoek is beveiligd met een wachtwoord. In de code staat enkel een SHA-256-hash, nooit het
+  wachtwoord zelf. Wijzigen kan in de ouderhoek; het nieuwe wachtwoord gaat mee met de synchronisatie (privé-repository).
+  Het houdt een kind tegen, maar is geen echte beveiliging: de app draait volledig in de browser.
+- **Terugzetten**: voor elke ronde en bij het begin van elk hoofdstuk bewaart de app een momentopname (de laatste 15 rondes,
+  alle hoofdstukken). In de ouderhoek kies je een moment en zet je de voortgang terug. Figuurtje, instellingen en speeltijd
+  blijven. Ook terugzetten zelf kan je terugdraaien.
+- **Helemaal opnieuw beginnen**: wist alles behalve instellingen en token, ook op GitHub en het andere toestel.
 
 ## Hoe de app werkt
 
