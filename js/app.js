@@ -80,12 +80,13 @@ function showHome() {
     const p = E.chapterProgress(c.id);
     const pct = Math.round((p.known / p.total) * 100);
     const seenPct = Math.round((p.seen / p.total) * 100);
-    return `<div class="chapter">
+    const done = E.chapterDone(c.id);
+    return `<button class="chapter ${done ? "done" : ""}" data-act="chapter" data-id="${c.id}" aria-label="Thema ${esc(c.name)}">
       <img class="pix" src="${picURL(c.icon, 2)}" alt="">
       <div class="ch-body"><div class="ch-name">${esc(c.name)} <span class="nl">${esc(c.nl)}</span></div>
       <div class="bar"><div class="bar-seen" style="width:${seenPct}%"></div><div class="bar-known" style="width:${pct}%"></div></div></div>
-      <div class="ch-count">${p.known}/${p.total}</div>
-    </div>`;
+      <div class="ch-count">${done ? "🏆" : `${p.known}/${p.total}`}</div>
+    </button>`;
   }).join("");
   const msg = limit ? LUMO.dayDone : `Hallo${name}! Klaar voor een ronde Engels?`;
   render(`${header()}
@@ -96,21 +97,50 @@ function showHome() {
       <button class="btn" data-act="dict">Mijn woordenboek</button>
     </div>
     <section class="world"><h2>${esc(WORLD.name)}</h2>${chapters}
-      <p class="legend"><span class="dot seen"></span> geoefend <span class="dot known"></span> gekend</p></section>
-    <footer class="foot"><span>${E.minutesToday()} / ${S().settings.maxMinutes} min vandaag</span>
+      <p class="legend"><span class="dot seen"></span> geoefend <span class="dot known"></span> gekend · tik op een thema om het te kiezen</p></section>
+    <footer class="foot"><span>${E.minutesToday()} / ${S().settings.maxMinutes} min vandaag${syncEnabled() ? "" : ` · <span class="err">synchronisatie staat uit</span>`}</span>
       <button class="link" data-act="parent">Ouderhoek</button></footer>
   </main>`);
 }
 
 // ---------- ronde ----------
-function startRound() {
-  if (E.dayLimitReached()) return showHome();
-  E.takeSnapshot("round", "Voor een ronde");
+function showChapter(id) {
+  screen = "chapter";
+  stop();
+  const c = WORLD.chapters.find((x) => x.id === id);
+  const p = E.chapterProgress(id);
+  const done = E.chapterDone(id);
+  const limit = E.dayLimitReached();
+  const tiles = WORDS.filter((w) => w.chapter === id).map((w) => {
+    if (!E.isSeen(w.id)) return `<div class="sticker locked"><span>?</span></div>`;
+    const known = E.isKnown(w.id);
+    return `<button class="sticker ${known ? "known" : ""}" data-act="dict-word" data-id="${w.id}"><img class="pix" src="${picURL(w.pic, 3)}" alt=""><span>${esc(w.en)}</span>${known ? `<i class="kstar">${starSVG(true, true)}</i>` : ""}</button>`;
+  }).join("");
+  const msg = limit ? LUMO.dayDone : done ? LUMO.chapterDone : LUMO.chapter;
+  render(`${header()}<main class="screen-chapter">
+    <div class="dict-head"><button class="btn ghost" data-act="home">← Terug</button><span>${p.known}/${p.total} gekend</span></div>
+    <div class="ch-hero ${done ? "done" : ""}"><img class="pix" src="${picURL(c.icon, 5)}" alt=""><div><h2>${esc(c.name)}</h2><div class="nl">${esc(c.nl)}</div>${done ? `<div class="badge">🏆 Afgewerkt</div>` : ""}</div></div>
+    ${lumoBubble(msg, true)}
+    <div class="row2">
+      <button class="btn big ${limit ? "disabled" : ""}" data-act="start-chapter" data-id="${id}" ${limit ? "disabled" : ""}>Oefen dit thema</button>
+      <button class="btn big final ${limit ? "disabled" : ""}" data-act="start-final" data-id="${id}" ${limit ? "disabled" : ""}>Eindronde 🏆</button>
+    </div>
+    <p class="small center">In de eindronde komt elk woord van dit thema één keer. Heb je er ${Math.ceil(p.total * E.FINAL_PASS)} van de ${p.total} juist, dan is het thema afgewerkt.</p>
+    <div class="stickers">${tiles}</div>
+  </main>`);
+  sayLumo(limit ? "dayDone" : done ? "chapterDone" : "chapter", msg);
+}
+
+function startRound(chapterId = null, final = false) {
+  if (E.dayLimitReached()) return chapterId ? showChapter(chapterId) : showHome();
+  const c = chapterId && WORLD.chapters.find((x) => x.id === chapterId);
+  E.takeSnapshot("round", final ? `Voor de eindronde ${c.name}` : chapterId ? `Voor een ronde ${c.name}` : "Voor een ronde");
   E.save();
-  const steps = E.buildRound();
-  round = { steps, i: 0, correct: 0, total: 0, levelBefore: E.levelInfo().level };
+  const steps = final ? E.buildFinal(chapterId) : E.buildRound(chapterId);
+  round = { steps, i: 0, correct: 0, total: 0, levelBefore: E.levelInfo().level, chapterId, final, results: [] };
+  instructed = final ? { listen: true, read: true, picword: true, memory: true } : instructed;
   screen = "round";
-  sayLumo("start", LUMO.start);
+  sayLumo(final ? "finalIntro" : "start", final ? LUMO.finalIntro : LUMO.start);
   nextStep();
 }
 
@@ -207,6 +237,7 @@ async function answer(id, btn) {
   const ok = id === step.word.id;
   round.total++;
   E.recordAnswer(step.word.id, step.type, ok);
+  if (step.final) round.results.push({ id: step.word.id, ok });
   app.querySelectorAll(".opt").forEach((b) => {
     if (b.dataset.id === step.word.id) b.classList.add("right");
     else if (b === btn) b.classList.add("wrong");
@@ -292,6 +323,7 @@ async function memTap(k, el) {
 }
 
 async function endRound() {
+  if (round.final) return endFinal();
   const stars = E.starsFor(round.correct, round.total);
   const { trophy } = E.finishRound(stars);
   const lv = E.levelInfo();
@@ -307,7 +339,7 @@ async function endRound() {
     ${trophy ? `<div class="levelup">🏆 <div><b>Weektrofee!</b><br>Vijf dagen geoefend deze week.</div></div>` : ""}
     ${limit ? lumoBubble(LUMO.dayDone, true) : ""}
     <div class="row2">
-      ${limit ? "" : `<button class="btn big" data-act="start">Nog een ronde</button>`}
+      ${limit ? "" : round.chapterId ? `<button class="btn big" data-act="start-chapter" data-id="${round.chapterId}">Nog een ronde</button>` : `<button class="btn big" data-act="start">Nog een ronde</button>`}
       <button class="btn ${limit ? "big" : "ghost"}" data-act="home">Klaar voor vandaag</button>
     </div>
   </main>`);
@@ -319,6 +351,35 @@ async function endRound() {
   }, 300 + stars * 450 + 300);
   round = null;
   syncNow("ronde");
+}
+
+async function endFinal() {
+  const stars = E.starsFor(round.correct, round.total);
+  E.finishRound(stars);
+  const res = E.finishFinal(round.chapterId, round.results);
+  const id = round.chapterId;
+  const c = WORLD.chapters.find((x) => x.id === id);
+  const lv = E.levelInfo();
+  const levelUp = lv.level > S().levelSeen;
+  if (levelUp) { S().levelSeen = lv.level; E.save(); }
+  const missed = res.missed.map((w) => E.WORD_BY_ID[w]);
+  screen = "end";
+  render(`${header()}<main class="center screen-end">
+    <h2>${res.passed ? "Thema afgewerkt!" : "Bijna!"}</h2>
+    ${res.passed ? `<div class="levelup"><img class="pix" src="${picURL(c.icon, 4)}" alt=""><div><b>🏆 ${esc(c.name)}</b><br>Je kent de woorden van dit thema!</div></div>` : ""}
+    <div class="bigstars">${[0, 1, 2].map((i) => `<span class="bs" style="animation-delay:${0.3 + i * 0.45}s">${starSVG(i < stars)}</span>`).join("")}</div>
+    <p class="score">${res.correct} van de ${res.total} woorden juist</p>
+    ${levelUp ? `<div class="levelup"><img class="pix" src="${avatarURL(S().avatar, 6, lv.level)}" alt=""><div><b>Nieuw niveau: ${esc(lv.title)}!</b></div></div>` : ""}
+    ${!res.passed && missed.length ? `<div class="missed"><p>Deze woorden nog even oefenen:</p><div class="stickers">${missed.map((w) => `<button class="sticker" data-act="dict-word" data-id="${w.id}"><img class="pix" src="${picURL(w.pic, 3)}" alt=""><span>${esc(w.en)}</span></button>`).join("")}</div></div>` : ""}
+    <div class="row2">
+      ${res.passed ? "" : `<button class="btn big" data-act="start-chapter" data-id="${id}">Oefen dit thema</button>`}
+      <button class="btn ${res.passed ? "big" : "ghost"}" data-act="home">Terug naar het dorp</button>
+    </div>
+  </main>`);
+  for (let i = 0; i < stars; i++) setTimeout(() => sfx.star(), 300 + i * 450);
+  setTimeout(() => sayLumo(res.passed ? "finalPassed" : "finalFailed", res.passed ? LUMO.finalPassed : LUMO.finalFailed), 300 + stars * 450 + 300);
+  round = null;
+  syncNow("eindronde");
 }
 
 // ---------- woordenboek ----------
@@ -396,6 +457,7 @@ function showParent(note = "") {
   render(`<main class="screen-parent">
     <div class="dict-head"><button class="btn ghost" data-act="home">← Terug</button><h2>Ouderhoek</h2></div>
     ${note ? `<p class="note">${esc(note)}</p>` : ""}
+    ${syncEnabled() ? "" : `<p class="note warn">Synchronisatie staat uit op dit toestel. De voortgang blijft enkel hier bewaard en gaat niet naar het andere toestel. Plak het token hieronder bij "Synchronisatie met GitHub".</p>`}
     <section class="card"><h3>Voortgang</h3>
       <div class="stats"><div><b>${st.known}</b><span>gekende woorden</span></div><div><b>${st.seen}</b><span>geoefende woorden</span></div>
       <div><b>${st.weekDays}</b><span>dagen deze week</span></div><div><b>${st.weekMinutes}</b><span>minuten deze week</span></div></div>
@@ -439,7 +501,7 @@ function showParent(note = "") {
     <section class="card"><h3>Back-up</h3>
       <div class="row2"><button class="btn ghost" data-act="export">Back-up downloaden</button><label class="btn ghost filebtn">Back-up terugzetten<input id="importfile" type="file" accept="application/json"></label></div>
     </section>
-    <p class="small center">Wordtopia · versie 0.1.4 · alle gegevens blijven op dit toestel en in je eigen GitHub</p>
+    <p class="small center">Wordtopia · versie 0.1.5 · alle gegevens blijven op dit toestel en in je eigen GitHub</p>
   </main>`);
   $("#importfile").addEventListener("change", importBackup);
 }
@@ -497,7 +559,10 @@ app.addEventListener("click", async (e) => {
       break;
     }
     case "start": startRound(); break;
-    case "quit": stop(); round = null; showHome(); break;
+    case "chapter": showChapter(t.dataset.id); break;
+    case "start-chapter": startRound(t.dataset.id); break;
+    case "start-final": startRound(t.dataset.id, true); break;
+    case "quit": { stop(); const ch = round && round.chapterId; round = null; ch ? showChapter(ch) : showHome(); break; }
     case "intro-next": stop(); round.introNext(); break;
     case "replay-intro": sayWord(round.introWord); break;
     case "replay-sentence": saySentence(round.introWord); break;

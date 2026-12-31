@@ -98,6 +98,11 @@ export const LUMO = {
   levelUp: "Joepie! Je bent een niveau hoger!",
   dayDone: "Je hebt vandaag heel goed geoefend. Tot de volgende keer!",
   dictionary: "Dit is jouw woordenboek. Tik op een woord om het te horen.",
+  chapter: "Kies wat je wil doen: oefenen, of meteen de eindronde proberen.",
+  chapterDone: "Dit thema heb je afgewerkt! Je mag het altijd opnieuw oefenen.",
+  finalIntro: "Dit is de eindronde. Elk woord komt één keer. Je kan het!",
+  finalPassed: "Hoera! Je hebt dit thema afgewerkt!",
+  finalFailed: "Goed geprobeerd! Oefen nog even, en probeer dan opnieuw.",
 };
 
 export const LEVELS = [

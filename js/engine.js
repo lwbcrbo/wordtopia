@@ -31,6 +31,7 @@ export function freshState() {
     settings: { maxMinutes: 30, rate: 0.85, sfx: true },
     recent: [], // laatste 20 antwoorden (1/0)
     snapshots: [], // momentopnames om naar terug te keren
+    chapterDone: {}, // thema's waarvan de eindronde gelukt is
   };
 }
 
@@ -68,6 +69,7 @@ function dayRec(day = today()) {
 export function isKnown(id) {
   const r = state.words[id];
   if (!r) return false;
+  if (r.mastered) return true; // bewezen in de eindronde van het thema
   const typesOk = Object.values(r.types).filter((n) => n > 0).length >= 3;
   return r.correctDays.length >= 3 && typesOk;
 }
@@ -116,13 +118,15 @@ export function recordAnswer(id, type, correct) {
     if (!r.correctDays.includes(d)) r.correctDays.push(d);
     // een woord schuift hoogstens één doos per dag op
     if (r.lastPromoted !== d) { r.box = Math.min(5, r.box + 1); r.lastPromoted = d; }
-    r.due = addDays(d, INTERVAL_DAYS[r.box]);
+    // juist = vandaag niet meer aan de beurt; het komt een volgende dag terug
+    r.due = addDays(d, Math.max(1, INTERVAL_DAYS[r.box]));
   } else {
     r.wrong++;
     r.box = 1;
     r.due = d;
   }
   r.last = Date.now();
+  r.lastOk = !!correct;
   state.recent = [...state.recent, correct ? 1 : 0].slice(-20);
   save();
 }
@@ -163,61 +167,109 @@ function pickDistractors(word, n) {
   return out;
 }
 
-function makeQuestion(word, type) {
+function makeQuestion(word, type, final = false) {
   const r = state.words[word.id];
-  const nOpt = r && r.box >= 3 ? 4 : 3;
+  const nOpt = final || (r && r.box >= 3) ? 4 : 3;
   const options = shuffle([word, ...pickDistractors(word, nOpt - 1)]);
   return { type, word, options };
 }
 
-export function buildRound() {
+const NEW_PER_DAY = 16;
+
+/** Welke oefening? Eerst een soort die dit woord nog niet juist had, zodat het echt "gekend" kan worden. */
+function pickType(w, isNew) {
+  const r = state.words[w.id];
+  if (isNew || !r || r.box <= 1 && !r.right) return "listen";
+  const missing = ["listen", "read", "picword"].filter((t) => !(r.types || {})[t]);
+  if (missing.length) return missing[Math.floor(Math.random() * missing.length)];
+  return ["listen", "read", "picword"][Math.floor(Math.random() * 3)];
+}
+
+function newToday() {
   const d = today();
-  const seen = seenWords();
-  const due = shuffle(seen.filter((w) => state.words[w.id].due <= d))
-    .sort((a, b) => state.words[a.id].box - state.words[b.id].box);
+  return Object.values(state.words).filter((r) => r.introducedAt === d).length;
+}
+
+/**
+ * Stelt een ronde samen. Met chapterId: enkel woorden van dat thema.
+ * - herhaling: woorden die vandaag aan de beurt zijn
+ * - nieuwe woorden: zolang er niet te veel woorden "wankel" zitten
+ * - aanvulling: woorden die het langst niet meer geoefend zijn (nooit telkens dezelfde)
+ */
+export function buildRound(chapterId = null) {
+  const d = today();
+  const inScope = (w) => !chapterId || w.chapter === chapterId;
+  const seen = seenWords().filter(inScope);
+  const R = (w) => state.words[w.id];
+
+  const due = shuffle(seen.filter((w) => R(w).due <= d)).sort((a, b) => R(a).box - R(b).box);
   const reviews = due.slice(0, 5);
 
+  // "wankel" = net fout beantwoord of nog nooit juist
+  const shaky = seenWords().filter((w) => R(w).lastOk === false || !R(w).right).length;
   const acc = recentAccuracy();
-  const learning = seen.filter((w) => state.words[w.id].box <= 2).length;
   let nNew = acc >= 0.9 ? 5 : acc >= 0.7 ? 4 : 2;
-  if (learning >= 12) nNew = 0;
-  if (seen.length === 0) nNew = 4;
-  const fresh = WORDS.filter((w) => !isSeen(w.id)).slice(0, nNew);
+  if (shaky >= 8) nNew = 0;
+  if (!chapterId) nNew = Math.min(nNew, Math.max(0, NEW_PER_DAY - newToday()));
+  if (seenWords().length === 0) nNew = 4;
+  const fresh = WORDS.filter((w) => inScope(w) && !isSeen(w.id)).slice(0, nNew);
 
-  let pool = [...reviews];
-  if (pool.length + fresh.length < 4) {
-    // extra oefening met de minst gekende woorden
-    const extra = seen.filter((w) => !pool.includes(w)).sort((a, b) => state.words[a.id].box - state.words[b.id].box);
-    pool.push(...extra.slice(0, 4 - pool.length - fresh.length));
+  const pool = [...reviews];
+  const target = 6;
+  if (pool.length + fresh.length < target) {
+    // eerst niet-gekende woorden, dan de rest; telkens het langst niet geoefend eerst
+    const rest = seen.filter((w) => !pool.includes(w));
+    const order = (a, b) => (isKnown(a.id) - isKnown(b.id)) || ((R(a).last || 0) - (R(b).last || 0));
+    pool.push(...rest.sort(order).slice(0, target - pool.length - fresh.length));
   }
 
   const steps = [];
   if (fresh.length) steps.push({ type: "intro", words: fresh });
-
   const qs = [];
   fresh.forEach((w) => qs.push(makeQuestionLater(w, "listen")));
-  pool.forEach((w) => {
-    const box = state.words[w.id].box;
-    qs.push(makeQuestionLater(w, box <= 2 ? "listen" : Math.random() < 0.5 ? "read" : "picword"));
-  });
+  pool.forEach((w) => qs.push(makeQuestionLater(w, pickType(w, false))));
   fresh.forEach((w) => qs.push(makeQuestionLater(w, "picword")));
-  pool.forEach((w) => {
-    if (state.words[w.id].box >= 2) qs.push(makeQuestionLater(w, Math.random() < 0.5 ? "read" : "picword"));
-  });
+  pool.forEach((w) => { if (R(w).right) qs.push(makeQuestionLater(w, pickType(w, false))); });
   fresh.forEach((w) => qs.push(makeQuestionLater(w, "read")));
-
-  // eerste helft: luisteren; daarna gemengd (zonder twee keer hetzelfde woord na elkaar)
-  const ordered = spread(qs).slice(0, 12);
-  steps.push(...ordered);
+  steps.push(...spread(qs).slice(0, 12));
 
   const memWords = shuffle([...fresh, ...pool]).slice(0, 3);
   if (memWords.length === 3) steps.splice(Math.min(steps.length, 1 + Math.floor(steps.length * 0.6)), 0, { type: "memory", words: memWords });
   return steps;
 }
 
+/** Eindronde van een thema: elk woord één keer, alle soorten oefeningen door elkaar, altijd 4 keuzes. */
+export function buildFinal(chapterId) {
+  const ws = shuffle(WORDS.filter((w) => w.chapter === chapterId));
+  const unseen = ws.filter((w) => !isSeen(w.id));
+  const steps = [];
+  if (unseen.length) steps.push({ type: "intro", words: unseen });
+  const types = ["listen", "read", "picword"];
+  ws.forEach((w, i) => steps.push({ type: types[i % 3], word: w, lazy: true, final: true }));
+  steps.push({ type: "memory", words: ws.slice(0, 3), final: true });
+  return steps;
+}
+
+export const FINAL_PASS = 0.8;
+
+/** Na de eindronde: geslaagd = thema afgewerkt en de juist beantwoorde woorden tellen als gekend. */
+export function finishFinal(chapterId, results) {
+  const total = results.length;
+  const correct = results.filter((r) => r.ok).length;
+  const passed = total > 0 && correct / total >= FINAL_PASS;
+  if (passed) {
+    for (const r of results) if (r.ok && state.words[r.id]) state.words[r.id].mastered = true;
+    state.chapterDone = { ...(state.chapterDone || {}), [chapterId]: today() };
+  }
+  save();
+  return { passed, correct, total, missed: results.filter((r) => !r.ok).map((r) => r.id) };
+}
+
+export function chapterDone(chapterId) { return !!(state.chapterDone || {})[chapterId]; }
+
 function makeQuestionLater(word, type) { return { type, word, lazy: true }; }
 export function materialize(step) {
-  if (step.lazy) return makeQuestion(step.word, step.type);
+  if (step.lazy) return { ...makeQuestion(step.word, step.type, step.final), final: !!step.final };
   return step;
 }
 
@@ -293,7 +345,7 @@ export function takeSnapshot(kind, label, chapter) {
   const snap = {
     id: `${at}-${Math.random().toString(36).slice(2, 6)}`,
     at, kind, label, chapter: chapter || null,
-    words: clone(state.words), stars: state.stars, levelSeen: state.levelSeen, trophies: clone(state.trophies || []),
+    words: clone(state.words), stars: state.stars, levelSeen: state.levelSeen, trophies: clone(state.trophies || []), chapterDone: clone(state.chapterDone || {}),
     seen: Object.values(state.words).filter((r) => r.box > 0).length,
     known: WORDS.filter((w) => isKnown(w.id)).length,
   };
@@ -325,6 +377,7 @@ export function restoreSnapshot(id) {
   state.stars = snap.stars;
   state.levelSeen = snap.levelSeen;
   state.trophies = clone(snap.trophies || []);
+  state.chapterDone = clone(snap.chapterDone || {});
   state.recent = [];
   state.resetAt = now;
   state.updatedAt = now;
@@ -373,6 +426,7 @@ export function mergeStates(a, b) {
       right: Math.max(x.right || 0, y.right || 0),
       wrong: Math.max(x.wrong || 0, y.wrong || 0),
       introducedAt: [x.introducedAt, y.introducedAt].filter(Boolean).sort()[0],
+      mastered: !!(x.mastered || y.mastered) || undefined,
     };
   }
   out.days = {};
@@ -388,6 +442,7 @@ export function mergeStates(a, b) {
   out.updatedAt = Math.max(a.updatedAt || 0, b.updatedAt || 0);
   out.resetAt = R || undefined;
   out.snapshots = snaps;
+  out.chapterDone = { ...(b.chapterDone || {}), ...(a.chapterDone || {}) };
   return out;
 }
 
