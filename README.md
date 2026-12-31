@@ -1,4 +1,4 @@
-# Wordtopia – versie 0.1.4
+# Wordtopia – versie 0.1.5
 
 Een Engelse woordjes-app in pixelstijl voor op Android (gsm en tablet), gebouwd als Progressive Web App.
 Deze versie bevat wereld 1, **Pixel Village**: 50 woorden in 6 hoofdstukken, met vier soorten oefeningen
@@ -66,6 +66,13 @@ python3 tools/generate_audio.py
 Het script schrijft `audio/en`, `audio/sentence`, `audio/nl` en `audio/index.json`.
 Upload die naar de repository en **verhoog `VERSION` in `sw.js`** (bv. `wordtopia-0.1.1`),
 anders blijven de toestellen de oude versie gebruiken.
+
+## Thema's en eindronde
+
+- **Speel een ronde**: gemengde ronde met herhaling en nieuwe woorden (maximaal 16 nieuwe woorden per dag).
+- **Tik op een thema**: *Oefen dit thema* geeft een ronde met enkel woorden van dat thema (ook nieuwe, los van het
+  daglimiet). *Eindronde* vraagt elk woord van het thema één keer, met alle soorten oefeningen. Bij minstens 80% juist
+  is het thema afgewerkt (🏆) en tellen de juiste woorden als gekend.
 
 ## Ouderhoek
 
